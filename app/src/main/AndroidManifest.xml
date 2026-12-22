@@ -15,6 +15,7 @@
 
     <!-- No backup: Keystore keys do not survive a restore, so restored secrets could not be decrypted. -->
     <application
+        android:name=".CepuApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
