@@ -6,11 +6,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 /** Migrations must stay additive, and never destructive: this database holds the only copy of the user's rules. */
-@Database(entities = [RuleEntity::class, DeliveryLogEntity::class], version = 1)
+@Database(entities = [RuleEntity::class, DeliveryLogEntity::class, ConfigSnapshotEntity::class], version = 1)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun rules(): RuleDao
 
     abstract fun deliveryLogs(): DeliveryLogDao
+
+    abstract fun configSnapshot(): ConfigSnapshotDao
 
     companion object {
         fun open(context: Context): AppDatabase =

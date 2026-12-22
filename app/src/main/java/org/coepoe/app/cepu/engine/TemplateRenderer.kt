@@ -16,6 +16,9 @@ object TemplateRenderer {
     fun unknownPlaceholders(template: String): Set<String> =
         placeholders(template).filterNot { it in FIELDS || isSecret(it) }.toSet()
 
+    /** True when a "{{" is left that does not open a complete placeholder. */
+    fun hasUnclosedPlaceholder(template: String): Boolean = "{{" in PLACEHOLDER.replace(template, "")
+
     /**
      * Replaces each placeholder with [value] in a single pass. Substituted text is never scanned again, so a
      * notification containing "{{secret.X}}" cannot pull a secret into the request.

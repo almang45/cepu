@@ -7,7 +7,10 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.coepoe.app.cepu.engine.TemplateRenderer
 import java.io.IOException
+import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -22,17 +25,29 @@ class SecretStore(context: Context) {
     fun put(name: String, value: String) {
         require(TemplateRenderer.isSecretName(name)) { "Invalid secret name: $name" }
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         cipher.updateAAD(name.toByteArray())
         val sealed = cipher.iv + cipher.doFinal(value.toByteArray())
         save(prefs.edit().putString(name, Base64.encodeToString(sealed, Base64.NO_WRAP)))
     }
 
-    /** Null when unset; throws [java.security.GeneralSecurityException] when the stored value cannot be decrypted. */
+    /** Null when unset; throws [GeneralSecurityException] when the stored value cannot be decrypted. */
     fun get(name: String): String? {
-        val sealed = Base64.decode(prefs.getString(name, null) ?: return null, Base64.NO_WRAP)
+        val stored = prefs.getString(name, null) ?: return null
+        // Corrupt data and Keystore faults surface as unchecked exceptions; callers handle one type.
+        return try {
+            decrypt(name, Base64.decode(stored, Base64.NO_WRAP))
+        } catch (e: IllegalArgumentException) {
+            throw GeneralSecurityException("Secret $name is corrupt", e)
+        } catch (e: ProviderException) {
+            throw GeneralSecurityException("Keystore failed to decrypt secret $name", e)
+        }
+    }
+
+    private fun decrypt(name: String, sealed: ByteArray): String {
+        val key = existingKey() ?: throw UnrecoverableKeyException("The key for stored secrets is gone")
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
         cipher.updateAAD(name.toByteArray())
         return String(cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES))
     }
@@ -44,10 +59,12 @@ class SecretStore(context: Context) {
         if (!editor.commit()) throw IOException("Could not write secrets")
     }
 
-    private fun key(): SecretKey =
+    private fun existingKey(): SecretKey? =
+        KeyStore.getInstance(PROVIDER).apply { load(null) }.getKey(KEY_ALIAS, null) as SecretKey?
+
+    private fun getOrCreateKey(): SecretKey =
         synchronized(LOCK) {
-            val keyStore = KeyStore.getInstance(PROVIDER).apply { load(null) }
-            keyStore.getKey(KEY_ALIAS, null) as SecretKey? ?: KeyGenerator
+            existingKey() ?: KeyGenerator
                 .getInstance(KeyProperties.KEY_ALGORITHM_AES, PROVIDER)
                 .apply {
                     init(

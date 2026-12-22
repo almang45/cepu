@@ -37,7 +37,13 @@ class RuleConfigTest {
             "textRegex" to valid.copy(match = MatchConfig(textRegex = "[")),
             "method" to action { copy(method = "DELETE") },
             "GET" to action { copy(method = "GET") },
-            "maxRetries" to action { copy(maxRetries = -1) },
+            "maxRetries" to action { copy(maxRetries = 11) },
+            "package 'com.bca '" to valid.copy(match = MatchConfig(listOf("com.bca "))),
+            "package ''" to valid.copy(match = MatchConfig(listOf(""))),
+            "unclosed" to action { copy(headers = json + ("X-Key" to "{{secret.K}")) },
+            "url host" to action { copy(url = "https://{{title}}/h") },
+            "url host may" to action { copy(url = "https://example.com{{text}}") },
+            "bodyTemplate needs" to action { copy(headers = emptyMap()) },
             "timeoutSec" to action { copy(timeoutSec = 0) },
             "throttleMs" to action { copy(throttleMs = -1) },
             "unknown placeholder {{titel}}" to action { copy(bodyTemplate = "{\"a\":\"{{titel}}\"}") },
@@ -53,8 +59,21 @@ class RuleConfigTest {
     }
 
     @Test
-    fun `rejects an unquoted text placeholder in a JSON body`() {
-        assertEquals(1, action { copy(bodyTemplate = "{\"a\":{{title}}}") }.validate().size)
+    fun `rejects bodies that a strict JSON parser refuses`() {
+        listOf("{\"a\":{{title}}}", "{\"a\":\"x\ny\"}", "{\"a\":\"\\\"\t\"}", "{\"a\":TRUE}").forEach { body ->
+            listOf("application/json; charset=utf-8", "application/cloudevents+json").forEach { type ->
+                val rule = action { copy(headers = mapOf("content-type" to type), bodyTemplate = body) }
+                assertEquals("$type $body", listOf("bodyTemplate does not render to valid JSON"), rule.validate())
+            }
+        }
+    }
+
+    @Test
+    fun `accepts formatted JSON and secrets in the host`() {
+        val body = "{\n\t\"a\": \"say \\\"{{title}}\\\"\",\n\t\"b\": [true, null, -1.5e3]\n}"
+        assertEquals(emptyList<String>(), action { copy(bodyTemplate = body) }.validate())
+        val url = "https://{{secret.HOST}}:8443/{{title}}?q={{text}}"
+        assertEquals(emptyList<String>(), action { copy(url = url) }.validate())
     }
 
     @Test

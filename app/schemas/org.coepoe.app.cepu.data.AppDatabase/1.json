@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 1,
-    "identityHash": "6939d136d377e243fc36abb69a9c54a2",
+    "identityHash": "39b2117d49b5c8af9c83d514be8c5ef0",
     "entities": [
       {
         "tableName": "rules",
@@ -203,11 +203,35 @@
             "createSql": "CREATE INDEX IF NOT EXISTS `index_delivery_logs_ruleId` ON `${TABLE_NAME}` (`ruleId`)"
           }
         ]
+      },
+      {
+        "tableName": "config_snapshot",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`config` TEXT NOT NULL, `id` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "config",
+            "columnName": "config",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
       }
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6939d136d377e243fc36abb69a9c54a2')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '39b2117d49b5c8af9c83d514be8c5ef0')"
     ]
   }
 }

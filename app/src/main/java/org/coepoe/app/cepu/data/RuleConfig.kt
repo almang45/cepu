@@ -8,7 +8,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import okhttp3.Headers.Companion.headersOf
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -40,6 +39,7 @@ data class ActionConfig(
     val method: String = "POST",
     val url: String,
     val headers: Map<String, String> = emptyMap(),
+    /** Null sends an empty body for POST, PUT and PATCH. */
     val bodyTemplate: String? = null,
     val maxRetries: Int = 5,
     val timeoutSec: Int = 15,
@@ -108,14 +108,17 @@ fun RuleConfig.validate(): List<String> =
     buildList {
         if (id.isBlank()) add("id is blank")
         if (name.isBlank()) add("name is blank")
+        match.packages.filterNot(PACKAGE_NAME::matches).forEach { add("package '$it' is not a package name") }
         regexError("titleRegex", match.titleRegex)?.let(::add)
         regexError("textRegex", match.textRegex)?.let(::add)
         if (action.method !in METHODS) add("method must be one of $METHODS")
         if (action.method == "GET" && action.bodyTemplate != null) add("GET cannot have a bodyTemplate")
-        if (action.maxRetries < 0) add("maxRetries must not be negative")
+        if (action.maxRetries !in MAX_RETRIES) add("maxRetries must be in $MAX_RETRIES")
         if (action.timeoutSec !in TIMEOUT_SEC) add("timeoutSec must be in $TIMEOUT_SEC")
         if (action.throttleMs !in THROTTLE_MS) add("throttleMs must be in $THROTTLE_MS")
         templates.flatMap(TemplateRenderer::unknownPlaceholders).forEach { add("unknown placeholder {{$it}}") }
+        if (templates.any(TemplateRenderer::hasUnclosedPlaceholder)) add("unclosed placeholder")
+        if (hasFieldInHost(action.url)) add("url host may only use secret placeholders")
         if (!isUrlValid(action.url)) add("url must be a valid https URL")
         action.headers.forEach { (name, value) ->
             try {
@@ -124,6 +127,7 @@ fun RuleConfig.validate(): List<String> =
                 add("header '$name' has an invalid name or value")
             }
         }
+        if (action.bodyTemplate != null && contentType() == null) add("bodyTemplate needs a Content-Type header")
         if (isJsonBody() && action.bodyTemplate?.let(::rendersToJson) == false) {
             add("bodyTemplate does not render to valid JSON")
         }
@@ -131,10 +135,17 @@ fun RuleConfig.validate(): List<String> =
 
 private val METHODS = setOf("POST", "PUT", "PATCH", "GET")
 
-// WorkManager stops a worker after 10 minutes; both waits happen inside one run.
+private val PACKAGE_NAME = Regex("""[A-Za-z]\w*(\.\w+)*""")
+
+// Bounded so a dead endpoint cannot keep notification content queued for days.
+private val MAX_RETRIES = 0..10
+
+// WorkManager stops a worker after 10 minutes, so a single wait has to stay well below that.
 private val TIMEOUT_SEC = 1..300
 private val THROTTLE_MS = 0L..60_000L
 
+private val HOST = Regex("""^\s*https?:[/\\]*([^/\\?#]*)""", RegexOption.IGNORE_CASE)
+private val JSON_STRING = Regex(""""[^"\\]*(?:\\.[^"\\]*)*"""")
 private val JSON_NUMBER = Regex("""-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?""")
 
 private fun regexError(field: String, pattern: String?): String? =
@@ -151,10 +162,18 @@ private fun isUrlValid(url: String): Boolean {
     return TemplateRenderer.render(url) { "x" }.toHttpUrlOrNull()?.isHttps == true
 }
 
-private fun RuleConfig.isJsonBody(): Boolean =
-    action.headers.any { (name, value) ->
-        name.equals("Content-Type", ignoreCase = true) && value.contains("application/json", ignoreCase = true)
-    }
+// A notification must not choose which server receives the rule's secrets.
+private fun hasFieldInHost(url: String): Boolean {
+    val host = HOST.find(url)?.groupValues?.get(1) ?: return false
+    return "{{" in host.replace(Regex("""\{\{secret\.\w+\}\}"""), "")
+}
+
+private fun RuleConfig.contentType(): String? =
+    action.headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
+
+/** Decides both the validation here and the escaping at delivery, so the two cannot disagree. */
+fun RuleConfig.isJsonBody(): Boolean =
+    contentType()?.let { type -> listOf("/json", "+json").any { type.contains(it, ignoreCase = true) } } == true
 
 private fun rendersToJson(template: String): Boolean {
     val rendered = TemplateRenderer.render(template) { placeholder ->
@@ -162,6 +181,8 @@ private fun rendersToJson(template: String): Boolean {
         val numeric = placeholder == "timestamp" || TemplateRenderer.isSecret(placeholder)
         if (numeric) "1" else TemplateRenderer.escapeJson("a \"b\"\n")
     }
+    // The parser accepts raw control characters inside strings; strict servers do not.
+    if (JSON_STRING.findAll(rendered).any { match -> match.value.any { it < ' ' } }) return false
     return try {
         isStrictJson(Json.parseToJsonElement(rendered))
     } catch (_: SerializationException) {
@@ -176,5 +197,5 @@ private fun isStrictJson(element: JsonElement): Boolean =
         is JsonArray -> element.all(::isStrictJson)
         is JsonNull -> true
         is JsonPrimitive ->
-            element.isString || element.booleanOrNull != null || JSON_NUMBER.matches(element.content)
+            element.isString || element.content == "true" || element.content == "false" || JSON_NUMBER.matches(element.content)
     }

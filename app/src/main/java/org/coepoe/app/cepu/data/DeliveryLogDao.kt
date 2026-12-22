@@ -38,11 +38,11 @@ interface DeliveryLogDao {
         keepPayload: Boolean = false,
     )
 
-    /** Never removes QUEUED rows: their worker still needs the notification content. */
+    /** QUEUED rows get their own, longer limit: a pending worker still needs their content. */
     @Query(
         """
         DELETE FROM delivery_logs
-        WHERE status != 'QUEUED' AND (
+        WHERE (status = 'QUEUED' AND createdAt < :queuedOlderThan) OR status != 'QUEUED' AND (
             createdAt < :olderThan
             OR id NOT IN (
                 SELECT id FROM delivery_logs WHERE status != 'QUEUED'
@@ -51,5 +51,5 @@ interface DeliveryLogDao {
         )
         """,
     )
-    suspend fun prune(olderThan: Long, keepNewest: Int)
+    suspend fun prune(olderThan: Long, queuedOlderThan: Long, keepNewest: Int)
 }

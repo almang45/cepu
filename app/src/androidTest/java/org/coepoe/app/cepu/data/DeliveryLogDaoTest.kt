@@ -46,15 +46,16 @@ class DeliveryLogDaoTest {
     }
 
     @Test
-    fun pruneDropsOldAndExcessRowsButKeepsQueued() = runBlocking {
+    fun pruneDropsOldAndExcessRowsAndKeepsQueuedLonger() = runBlocking {
+        val orphaned = insert(createdAt = 0)
         val oldQueued = insert(createdAt = 1)
         val old = insert(DeliveryStatus.FAILED, createdAt = 2)
         val excess = insert(DeliveryStatus.SUCCESS, createdAt = 10)
         val newest = listOf(11L, 12L).map { insert(DeliveryStatus.SUCCESS, createdAt = it) }
 
-        dao.prune(olderThan = 5, keepNewest = 2)
+        dao.prune(olderThan = 5, queuedOlderThan = 1, keepNewest = 2)
 
-        val left = (listOf(oldQueued, old, excess) + newest).filter { dao.find(it) != null }
+        val left = (listOf(orphaned, oldQueued, old, excess) + newest).filter { dao.find(it) != null }
         assertEquals(listOf(oldQueued) + newest, left)
     }
 }
