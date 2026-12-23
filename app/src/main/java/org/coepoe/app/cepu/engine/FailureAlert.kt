@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import org.coepoe.app.cepu.CepuApp
 import org.coepoe.app.cepu.MainActivity
+import org.coepoe.app.cepu.R
 import org.coepoe.app.cepu.data.RuleConfig
 
 private const val CHANNEL = "failures"
@@ -26,7 +27,7 @@ suspend fun CepuApp.alertOnFailureStreak(rule: RuleConfig) {
     )
     val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
     val notification = Notification.Builder(this, CHANNEL)
-        .setSmallIcon(android.R.drawable.stat_notify_error)
+        .setSmallIcon(R.drawable.ic_mark)
         .setContentTitle("${rule.name} is failing")
         .setContentText("$streak deliveries in a row failed. See Logs.")
         .setContentIntent(open)

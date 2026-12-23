@@ -2,5 +2,10 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
     <foreground android:drawable="@drawable/ic_launcher_foreground" />
-    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
+    <!-- 24 of 108dp on each side puts the 60dp mark at launcher size. -->
+    <monochrome>
+        <inset
+            android:drawable="@drawable/ic_mark"
+            android:inset="22.2222%" />
+    </monochrome>
 </adaptive-icon>
