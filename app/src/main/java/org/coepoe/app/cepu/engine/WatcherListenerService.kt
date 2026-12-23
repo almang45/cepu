@@ -4,11 +4,14 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.BadParcelableException
 import android.os.Bundle
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import androidx.core.content.edit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -28,11 +31,15 @@ class WatcherListenerService : NotificationListenerService() {
         val notification = sbn.notification
         // Own notifications would loop: a failure alert could trigger another delivery.
         if (sbn.packageName == packageName || notification.flags and IGNORED_FLAGS != 0) return
-        val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val text = notification.extras.longestText()
-        // Key and time are included because two identical transfers are two notifications, and both must pass.
-        val identity = listOf(sbn.key, notification.`when`, title, text)
-        if (deduper.seen(identity, SystemClock.elapsedRealtime())) return
+        val (title, text) = try {
+            notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty() to
+                notification.extras.longestText()
+        } catch (_: BadParcelableException) {
+            // The extras hold a class that only the posting app has.
+            Log.w(TAG, "Skipped an unreadable notification from ${sbn.packageName}")
+            return
+        }
+        if (deduper.seen(sbn.key, notification.`when`, title, text, SystemClock.elapsedRealtime())) return
         recordHealth(LAST_EVENT_AT)
         app.scope.launch { queue(sbn.packageName, title, text, sbn.postTime) }
     }
@@ -53,7 +60,14 @@ class WatcherListenerService : NotificationListenerService() {
                 postedAt = postedAt,
                 createdAt = System.currentTimeMillis(),
             )
-            WebhookWorker.enqueue(app, app.db.deliveryLogs().insert(log))
+            try {
+                WebhookWorker.enqueue(app, app.db.deliveryLogs().insert(log))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Full storage, for example. One rule's failure must not stop the others or the app.
+                Log.e(TAG, "Could not queue a delivery for rule ${it.rule.id}: ${e.javaClass.simpleName}")
+            }
         }
     }
 
@@ -72,6 +86,7 @@ class WatcherListenerService : NotificationListenerService() {
         const val HEALTH_PREFS = "listener_health"
         const val LAST_EVENT_AT = "lastEventAt"
         const val LISTENER_CONNECTED_AT = "listenerConnectedAt"
+        private const val TAG = "WatcherListener"
         private const val IGNORED_FLAGS = Notification.FLAG_ONGOING_EVENT or Notification.FLAG_GROUP_SUMMARY
     }
 }

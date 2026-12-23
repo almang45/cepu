@@ -9,12 +9,14 @@ import org.coepoe.app.cepu.engine.TemplateRenderer
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.security.ProviderException
-import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/** The stored value is lost for good; the user has to enter it again. */
+class SecretLostException(message: String, cause: Throwable? = null) : GeneralSecurityException(message, cause)
 
 /** Secret values encrypted with a Keystore-held AES-256-GCM key; names are stored in the clear. */
 class SecretStore(context: Context) {
@@ -31,21 +33,20 @@ class SecretStore(context: Context) {
         save(prefs.edit().putString(name, Base64.encodeToString(sealed, Base64.NO_WRAP)))
     }
 
-    /** Null when unset; throws [GeneralSecurityException] when the stored value cannot be decrypted. */
+    /** Null when unset. Any exception other than [SecretLostException] is a Keystore fault that may pass. */
     fun get(name: String): String? {
         val stored = prefs.getString(name, null) ?: return null
-        // Corrupt data and Keystore faults surface as unchecked exceptions; callers handle one type.
         return try {
             decrypt(name, Base64.decode(stored, Base64.NO_WRAP))
         } catch (e: IllegalArgumentException) {
-            throw GeneralSecurityException("Secret $name is corrupt", e)
-        } catch (e: ProviderException) {
-            throw GeneralSecurityException("Keystore failed to decrypt secret $name", e)
+            throw SecretLostException("Secret $name is corrupt", e)
+        } catch (e: AEADBadTagException) {
+            throw SecretLostException("Secret $name does not match its key", e)
         }
     }
 
     private fun decrypt(name: String, sealed: ByteArray): String {
-        val key = existingKey() ?: throw UnrecoverableKeyException("The key for stored secrets is gone")
+        val key = existingKey() ?: throw SecretLostException("The key for stored secrets is gone")
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
         cipher.updateAAD(name.toByteArray())

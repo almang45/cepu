@@ -14,22 +14,28 @@ import java.time.Instant
 class UndeliverableException(message: String) : Exception(message)
 
 fun buildRequest(rule: RuleConfig, log: DeliveryLogEntity, secret: (name: String) -> String?): Request {
-    fun render(template: String, escapeSecrets: Boolean = true, escape: (String) -> String) =
+    fun secretValue(name: String) = secret(name) ?: throw UndeliverableException("Secret $name is not set")
+
+    fun render(template: String, escape: (String) -> String) =
         TemplateRenderer.render(template) { placeholder ->
-            val name = TemplateRenderer.secretName(placeholder)
-            when {
-                name == null -> escape(log.field(placeholder))
-                else -> {
-                    val value = secret(name) ?: throw UndeliverableException("Secret $name is not set")
-                    if (escapeSecrets) escape(value) else value
-                }
-            }
+            escape(TemplateRenderer.secretName(placeholder)?.let(::secretValue) ?: log.field(placeholder))
         }
 
-    val action = rule.action
     // Secrets go in raw: they may hold a whole URL, or characters such as the ":" in a bot token.
-    val url = render(action.url, escapeSecrets = false, ::percentEncode).toHttpUrlOrNull()
+    fun renderUrl(field: (String) -> String) =
+        TemplateRenderer.render(rule.action.url) { placeholder ->
+            TemplateRenderer.secretName(placeholder)?.let(::secretValue) ?: field(placeholder)
+        }.toHttpUrlOrNull()
+
+    val action = rule.action
+    val url = renderUrl { percentEncode(log.field(it)) }
     if (url == null || !url.isHttps) throw UndeliverableException("The rendered URL is not a valid https URL")
+    // Only now are the secrets known: one without a "/" after its host lets a field extend that host, and a
+    // field of ".." removes path segments.
+    val withoutFields = renderUrl { "" }
+    if (url.host != withoutFields?.host || url.port != withoutFields.port || url.pathSize != withoutFields.pathSize) {
+        throw UndeliverableException("The notification text would change the URL's host or path")
+    }
 
     val bodyEscape: (String) -> String = when {
         rule.isJsonBody() -> TemplateRenderer::escapeJson
@@ -40,11 +46,11 @@ fun buildRequest(rule: RuleConfig, log: DeliveryLogEntity, secret: (name: String
     val body = if (action.method == "GET") {
         null
     } else {
-        action.bodyTemplate?.let { render(it, escape = bodyEscape) }.orEmpty().toByteArray().toRequestBody(null)
+        action.bodyTemplate?.let { render(it, bodyEscape) }.orEmpty().toByteArray().toRequestBody(null)
     }
     return Request.Builder()
         .url(url)
-        .apply { action.headers.forEach { (name, value) -> header(name, render(value, escape = ::headerSafe)) } }
+        .apply { action.headers.forEach { (name, value) -> header(name, render(value, ::headerSafe)) } }
         .method(action.method, body)
         .build()
 }

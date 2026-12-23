@@ -55,6 +55,23 @@ class WebhookRequestTest {
     }
 
     @Test
+    fun `notification text that would change the host or path fails`() {
+        fun send(url: String, title: String, base: String = "https://example.com") =
+            buildRequest(RuleConfig("r", "Rule", action = ActionConfig(url = url)), log.copy(title = title)) { base }
+
+        fun assertFails(url: String, title: String, base: String = "https://example.com") {
+            assertThrows("$url $title", UndeliverableException::class.java) { send(url, title, base) }
+        }
+        assertFails("{{secret.BASE}}{{title}}", ".evil.com")
+        assertFails("{{secret.BASE}}{{title}}", "evil.com", base = "https://")
+        assertFails("{{secret.BASE}}{{title}}", "99", base = "https://example.com:4")
+        assertFails("https://example.com/users/{{title}}/notify", "..")
+        assertFails("https://example.com/users/{{title}}/notify", ".")
+        assertFails("https://example.com/users/{{title}}", "..")
+        assertEquals("/a..b/c", send("{{secret.BASE}}/{{title}}/c", "a..b").url.encodedPath)
+    }
+
+    @Test
     fun `header values lose line breaks and non-ASCII characters`() {
         val request = build(
             ActionConfig(

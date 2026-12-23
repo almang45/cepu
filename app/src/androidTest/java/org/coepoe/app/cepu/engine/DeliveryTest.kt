@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.WorkManager
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -36,6 +37,7 @@ class DeliveryTest {
     private val app = instrumentation.targetContext.applicationContext as CepuApp
     private val listener = "${app.packageName}/${WatcherListenerService::class.java.name}"
     private val originalHttp = app.http
+    private val originalMaxWait = WebhookWorker.maxWaitMs
     private val server = MockWebServer()
 
     private fun shell(command: String) =
@@ -101,6 +103,7 @@ class DeliveryTest {
         shell("cmd connectivity airplane-mode disable")
         shell("cmd notification disallow_listener $listener")
         app.http = originalHttp
+        WebhookWorker.maxWaitMs = originalMaxWait
         app.secrets.delete("TEST_KEY")
         runBlocking { listOf("test", "other").forEach { app.db.rules().delete(it) } }
         server.close()
@@ -120,6 +123,30 @@ class DeliveryTest {
         assertEquals("Rp10\"000\"\\n", request.json("text"))
         assertEquals("s3cret", request.headers["X-Key"])
         assertNull(takeRequest(seconds = 3))
+    }
+
+    @Test
+    fun repostOfTheSameNotificationIsNotForwarded() {
+        save(rule())
+        repeat(2) { ok() }
+        val tag = "t${System.nanoTime()}"
+        SystemClock.sleep(2_000)
+        post(tag, "Rp1")
+        checkNotNull(takeRequest())
+        // A snoozed notification comes back with the same key, time and content.
+        val key = shell("cmd notification list").lines().single { tag in it }.trim()
+        shell("cmd notification snooze --for 3000 $key")
+        awaitListed(tag, listed = false)
+        awaitListed(tag, listed = true)
+        assertNull(takeRequest(seconds = 3))
+    }
+
+    private fun awaitListed(tag: String, listed: Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        while (tag in shell("cmd notification list") != listed) {
+            check(SystemClock.elapsedRealtime() < deadline) { "Expected listed=$listed for $tag" }
+            SystemClock.sleep(200)
+        }
     }
 
     @Test
@@ -144,7 +171,7 @@ class DeliveryTest {
         ok()
         val log = awaitStatus(enqueue(), DeliveryStatus.SUCCESS)
         assertEquals(2, log.attempt)
-        assertEquals("ok", log.responseSnippet)
+        assertNull(log.responseSnippet)
     }
 
     @Test
@@ -189,5 +216,59 @@ class DeliveryTest {
         val elapsed = SystemClock.elapsedRealtime() - first
         check(elapsed >= 2_500) { "Three deliveries took only $elapsed ms" }
         ids.forEach { awaitStatus(it, DeliveryStatus.SUCCESS) }
+    }
+
+    @Test
+    fun longWaitsBecomeDelayedJobsThatDeliverOnce() {
+        WebhookWorker.maxWaitMs = 0
+        save(rule { copy(throttleMs = 1_500) })
+        repeat(4) { ok() }
+        val ids = List(3) { enqueue() }
+        ids.forEach { assertEquals(1, awaitStatus(it, DeliveryStatus.SUCCESS).attempt) }
+        SystemClock.sleep(3_000)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun disablingARuleStopsADeliveryThatWaitsForItsSlot() {
+        save(rule { copy(throttleMs = 5_000) })
+        repeat(2) { ok() }
+        awaitStatus(enqueue(), DeliveryStatus.SUCCESS)
+        val waiting = enqueue()
+        SystemClock.sleep(1_000)
+        save(rule().copy(enabled = false))
+        awaitStatus(waiting, DeliveryStatus.SKIPPED)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun answerIsRecordedWhenTheWorkerIsStopped() {
+        save(rule())
+        server.enqueue(MockResponse.Builder().body("ok").bodyDelay(3, TimeUnit.SECONDS).build())
+        val id = enqueue()
+        checkNotNull(takeRequest())
+        SystemClock.sleep(1_000)
+        WorkManager.getInstance(app).cancelUniqueWork(WebhookWorker.workName(id))
+        SystemClock.sleep(500)
+        assertEquals(DeliveryStatus.QUEUED, runBlocking { app.db.deliveryLogs().find(id) }?.status)
+        awaitStatus(id, DeliveryStatus.SUCCESS)
+    }
+
+    @Test
+    fun unexpectedErrorIsRetried() {
+        save(rule())
+        ok()
+        val log = DeliveryLogEntity(
+            eventId = "e", ruleId = "test", packageName = "p", appName = "App",
+            title = "t", text = "x", postedAt = 0, createdAt = System.currentTimeMillis(),
+        )
+        val id = runBlocking { app.db.deliveryLogs().insert(log) }
+        fun setStatus(value: String) =
+            app.db.openHelper.writableDatabase.execSQL("UPDATE delivery_logs SET status = '$value' WHERE id = $id")
+        setStatus("BROKEN") // Reading the row now throws.
+        runBlocking { WebhookWorker.enqueue(app, id) }
+        assertNull(takeRequest(seconds = 3))
+        setStatus("QUEUED")
+        awaitStatus(id, DeliveryStatus.SUCCESS)
     }
 }

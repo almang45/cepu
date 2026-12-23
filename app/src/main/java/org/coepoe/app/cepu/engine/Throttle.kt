@@ -4,12 +4,12 @@ package org.coepoe.app.cepu.engine
 class Throttle {
     private val nextFree = HashMap<String, Long>()
 
-    /** Milliseconds to wait before sending. The slot is taken only when that is at most [maxWaitMs]. */
+    /** Takes the next free slot and returns the milliseconds until it starts. */
     @Synchronized
-    fun reserve(ruleId: String, throttleMs: Long, now: Long, maxWaitMs: Long): Long {
+    fun reserve(ruleId: String, throttleMs: Long, now: Long): Long {
         if (throttleMs == 0L) return 0
         val wait = maxOf(0, (nextFree[ruleId] ?: now) - now)
-        if (wait <= maxWaitMs) nextFree[ruleId] = now + wait + throttleMs
+        nextFree[ruleId] = now + wait + throttleMs
         return wait
     }
 }

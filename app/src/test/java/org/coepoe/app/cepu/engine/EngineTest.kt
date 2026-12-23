@@ -15,26 +15,29 @@ class EngineTest {
     @Test
     fun `dedupe drops repeats until the TTL has passed since the last sighting`() {
         val deduper = NotificationDeduper(ttlMs = 60)
-        assertFalse(deduper.seen("a", now = 0))
-        assertTrue(deduper.seen("a", now = 59))
-        assertTrue(deduper.seen("a", now = 118))
-        assertFalse(deduper.seen("a", now = 178))
+        assertFalse(deduper.seen("a", 1, "", "", now = 0))
+        assertTrue(deduper.seen("a", 1, "", "", now = 59))
+        assertTrue(deduper.seen("a", 1, "", "", now = 118))
+        assertFalse(deduper.seen("a", 1, "", "", now = 178))
     }
 
     @Test
-    fun `identical content under another notification key passes`() {
+    fun `a difference in key, time, title or text is another notification`() {
         val deduper = NotificationDeduper()
-        assertFalse(deduper.seen(listOf("key1", 1L, "Transfer", "Rp 10.000"), now = 0))
-        assertFalse(deduper.seen(listOf("key2", 1L, "Transfer", "Rp 10.000"), now = 1))
-        assertFalse(deduper.seen(listOf("key1", 2L, "Transfer", "Rp 10.000"), now = 2))
+        assertFalse(deduper.seen("key1", 1, "Transfer", "Rp 10.000", now = 0))
+        assertFalse(deduper.seen("key2", 1, "Transfer", "Rp 10.000", now = 0))
+        assertFalse(deduper.seen("key1", 2, "Transfer", "Rp 10.000", now = 0))
+        assertFalse(deduper.seen("key1", 1, "Transfer 2", "Rp 10.000", now = 0))
+        assertFalse(deduper.seen("key1", 1, "Transfer", "Rp 20.000", now = 0))
+        assertTrue(deduper.seen("key1", 1, "Transfer", "Rp 10.000", now = 0))
     }
 
     @Test
     fun `dedupe evicts the least recently seen entry`() {
         val deduper = NotificationDeduper(maxEntries = 2)
-        listOf("a", "b", "a", "c").forEach { deduper.seen(it, now = 0) }
-        assertTrue(deduper.seen("a", now = 1))
-        assertFalse(deduper.seen("b", now = 1))
+        listOf("a", "b", "a", "c").forEach { deduper.seen(it, 1, "", "", now = 0) }
+        assertTrue(deduper.seen("a", 1, "", "", now = 1))
+        assertFalse(deduper.seen("b", 1, "", "", now = 1))
     }
 
     @Test
@@ -48,14 +51,14 @@ class EngineTest {
     }
 
     @Test
-    fun `throttle spaces sends per rule and takes no slot beyond the maximum wait`() {
+    fun `throttle gives every delivery of a rule its own slot`() {
         val throttle = Throttle()
-        fun reserve(rule: String, now: Long) = throttle.reserve(rule, throttleMs = 40, now, maxWaitMs = 60)
-        assertEquals(listOf(0L, 40L, 80L, 80L), List(4) { reserve("a", now = 0) })
+        fun reserve(rule: String, now: Long) = throttle.reserve(rule, throttleMs = 40, now)
+        assertEquals(listOf(0L, 40L, 80L, 120L), List(4) { reserve("a", now = 0) })
         assertEquals(0L, reserve("b", now = 0))
-        assertEquals(60L, reserve("a", now = 20))
+        assertEquals(140L, reserve("a", now = 20))
         assertEquals(0L, reserve("a", now = 500))
-        assertEquals(listOf(0L, 0L), List(2) { throttle.reserve("c", throttleMs = 0, now = 0, maxWaitMs = 60) })
+        assertEquals(listOf(0L, 0L), List(2) { throttle.reserve("c", throttleMs = 0, now = 0) })
     }
 
     @Test
