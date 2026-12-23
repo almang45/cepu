@@ -11,10 +11,10 @@ object TemplateRenderer {
     fun isSecretName(name: String): Boolean = SECRET_NAME.matches(name)
 
     fun secretNames(template: String): Set<String> =
-        placeholders(template).filter(::isSecret).map { it.removePrefix(SECRET_PREFIX) }.toSet()
+        placeholders(template).mapNotNull(::secretName).toSet()
 
     fun unknownPlaceholders(template: String): Set<String> =
-        placeholders(template).filterNot { it in FIELDS || isSecret(it) }.toSet()
+        placeholders(template).filterNot { it in FIELDS || secretName(it) != null }.toSet()
 
     /** True when a "{{" is left that does not open a complete placeholder. */
     fun hasUnclosedPlaceholder(template: String): Boolean = "{{" in PLACEHOLDER.replace(template, "")
@@ -29,8 +29,9 @@ object TemplateRenderer {
     /** Escapes [value] for use inside a quoted JSON string. */
     fun escapeJson(value: String): String = Json.encodeToString(value).removeSurrounding("\"")
 
-    fun isSecret(placeholder: String): Boolean =
-        placeholder.startsWith(SECRET_PREFIX) && isSecretName(placeholder.removePrefix(SECRET_PREFIX))
+    /** The secret that [placeholder] refers to, or null when it is a notification field. */
+    fun secretName(placeholder: String): String? =
+        placeholder.takeIf { it.startsWith(SECRET_PREFIX) }?.removePrefix(SECRET_PREFIX)?.takeIf(::isSecretName)
 
     private fun placeholders(template: String): List<String> =
         PLACEHOLDER.findAll(template).map { it.groupValues[1] }.toList()

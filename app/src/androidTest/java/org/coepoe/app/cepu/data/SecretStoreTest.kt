@@ -10,7 +10,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.security.GeneralSecurityException
 import java.security.KeyStore
 
 @RunWith(AndroidJUnit4::class)
@@ -38,14 +37,14 @@ class SecretStoreTest {
         store.put("TEST_A", "value")
         prefs.edit().putString("TEST_B", prefs.getString("TEST_A", null)).commit()
 
-        assertThrows(GeneralSecurityException::class.java) { store.get("TEST_B") }
+        assertThrows(SecretLostException::class.java) { store.get("TEST_B") }
     }
 
     @Test
     fun corruptValueRaisesTheDocumentedException() {
         listOf("not base64!", "AAAA").forEach {
             prefs.edit().putString("TEST_B", it).commit()
-            assertThrows(it, GeneralSecurityException::class.java) { store.get("TEST_B") }
+            assertThrows(it, SecretLostException::class.java) { store.get("TEST_B") }
         }
     }
 
@@ -55,7 +54,7 @@ class SecretStoreTest {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         keyStore.deleteEntry("cepu-secrets")
 
-        assertThrows(GeneralSecurityException::class.java) { store.get("TEST_A") }
+        assertThrows(SecretLostException::class.java) { store.get("TEST_A") }
         assertFalse(keyStore.containsAlias("cepu-secrets"))
     }
 

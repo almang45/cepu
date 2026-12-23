@@ -12,7 +12,7 @@ interface DeliveryLogDao {
     @Query("SELECT * FROM delivery_logs WHERE id = :id")
     suspend fun find(id: Long): DeliveryLogEntity?
 
-    /** Clears the notification content on success unless [keepPayload] (debug retention) is set. */
+    /** On success, clears the content and the response that may echo it, unless [keepPayload] (debugging) is set. */
     @Query(
         """
         UPDATE delivery_logs SET
@@ -20,7 +20,8 @@ interface DeliveryLogDao {
             attempt = :attempt,
             httpCode = :httpCode,
             latencyMs = :latencyMs,
-            responseSnippet = substr(:responseSnippet, 1, 512),
+            responseSnippet = CASE WHEN :status = 'SUCCESS' AND NOT :keepPayload THEN NULL
+                ELSE substr(:responseSnippet, 1, 512) END,
             error = :error,
             title = CASE WHEN :status = 'SUCCESS' AND NOT :keepPayload THEN NULL ELSE title END,
             text = CASE WHEN :status = 'SUCCESS' AND NOT :keepPayload THEN NULL ELSE text END
