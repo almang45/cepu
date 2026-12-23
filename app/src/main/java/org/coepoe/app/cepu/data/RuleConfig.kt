@@ -168,7 +168,7 @@ private fun hasFieldInHost(url: String): Boolean {
     return "{{" in host.replace(Regex("""\{\{secret\.\w+\}\}"""), "")
 }
 
-private fun RuleConfig.contentType(): String? =
+fun RuleConfig.contentType(): String? =
     action.headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
 
 /** Decides both the validation here and the escaping at delivery, so the two cannot disagree. */
@@ -178,7 +178,7 @@ fun RuleConfig.isJsonBody(): Boolean =
 private fun rendersToJson(template: String): Boolean {
     val rendered = TemplateRenderer.render(template) { placeholder ->
         // Numeric values may stand unquoted; any other field must sit inside a JSON string.
-        val numeric = placeholder == "timestamp" || TemplateRenderer.isSecret(placeholder)
+        val numeric = placeholder == "timestamp" || TemplateRenderer.secretName(placeholder) != null
         if (numeric) "1" else TemplateRenderer.escapeJson("a \"b\"\n")
     }
     // The parser accepts raw control characters inside strings; strict servers do not.

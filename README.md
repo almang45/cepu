@@ -1,6 +1,6 @@
 # Cepu
 
-Aplikasi Android yang meneruskan notifikasi ke webhook HTTP yang bisa dikonfigurasi. Status: kerangka build (M1).
+Aplikasi Android yang meneruskan notifikasi ke webhook HTTP yang bisa dikonfigurasi. Status: engine pengiriman jalan, UI belum ada.
 
 ## Build
 
