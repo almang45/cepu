@@ -123,8 +123,11 @@ fun RuleEditor(app: CepuApp, original: RuleDraft, onClose: () -> Unit) {
                     } else {
                         busy = true
                         scope.launch {
-                            app.db.rules().upsert(listOf(rule.toEntity(System.currentTimeMillis())))
-                            onClose()
+                            val error = storageError {
+                                app.db.rules().upsert(listOf(rule.toEntity(System.currentTimeMillis())))
+                            }
+                            if (error == null) onClose() else message = error
+                            busy = false
                         }
                     }
                 },
@@ -158,8 +161,8 @@ fun RuleEditor(app: CepuApp, original: RuleDraft, onClose: () -> Unit) {
     if (confirmDelete) {
         ConfirmDialog("Delete this rule?", "Delete rule", onDismiss = { confirmDelete = false }) {
             scope.launch {
-                app.db.rules().delete(original.id)
-                onClose()
+                val error = storageError { app.db.rules().delete(original.id) }
+                if (error == null) onClose() else message = error
             }
         }
     }
@@ -200,7 +203,7 @@ private fun AppPicker(app: CepuApp, selected: List<String>, onDismiss: () -> Uni
                 if (installed == null) Text("Loading…")
                 // A rule may name an app that is not installed here; keep it visible so it can be removed.
                 val known = installed.orEmpty()
-                val missing = (selected - known.map { it.first }.toSet()).map { it to it }
+                val missing = (selected.distinct() - known.map { it.first }.toSet()).map { it to it }
                 LazyColumn {
                     val shown = (missing + known).filter { (id, label) ->
                         search.isBlank() || label.contains(search, true) || id.contains(search, true)

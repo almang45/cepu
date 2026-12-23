@@ -84,4 +84,17 @@ class DeliveryLogDaoTest {
         assertEquals(3, dao.observeRecent(failedOnly = true).first().size)
         assertEquals(1, dao.observeCount(DeliveryStatus.SUCCESS, since = 0).first())
     }
+
+    @Test
+    fun clearingDeliveredContentLeavesFailuresAlone() = runBlocking {
+        val delivered = insert()
+        dao.recordAttempt(delivered, DeliveryStatus.SUCCESS, attempt = 1, responseSnippet = "echo", keepPayload = true)
+        val failed = insert(DeliveryStatus.FAILED)
+
+        dao.clearDeliveredContent()
+
+        val row = checkNotNull(dao.find(delivered))
+        assertEquals(listOf(null, null, null), listOf(row.title, row.text, row.responseSnippet))
+        assertEquals("text", dao.find(failed)?.text)
+    }
 }

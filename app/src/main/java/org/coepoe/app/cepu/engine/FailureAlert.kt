@@ -12,6 +12,9 @@ import org.coepoe.app.cepu.data.RuleConfig
 private const val CHANNEL = "failures"
 private const val MIN_STREAK = 3
 
+fun CepuApp.clearFailureAlert(rule: RuleConfig) =
+    getSystemService(NotificationManager::class.java).cancel(rule.id, 0)
+
 /** One notification per rule; it needs the user's permission and does nothing without it. */
 suspend fun CepuApp.alertOnFailureStreak(rule: RuleConfig) {
     val manager = getSystemService(NotificationManager::class.java)

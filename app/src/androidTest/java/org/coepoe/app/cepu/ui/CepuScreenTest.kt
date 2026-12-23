@@ -1,5 +1,7 @@
 package org.coepoe.app.cepu.ui
 
+import android.net.Uri
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -23,9 +25,13 @@ import org.coepoe.app.cepu.data.DeliveryLogEntity
 import org.coepoe.app.cepu.data.DeliveryStatus
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.io.IOException
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -102,6 +108,41 @@ class CepuScreenTest {
         compose.onNodeWithText("Delete secret UI_TEST? Rules that use it will fail.").assertExists()
         compose.onAllNodes(hasText("Delete"))[1].performClick()
         compose.waitUntil(5_000) { "UI_TEST" !in app.secrets.names() }
+    }
+
+    @Test
+    fun aTypedSecretIsNotSavedInInstanceState() {
+        click("Rules")
+        click("Secrets")
+        type("Value", "s3cret")
+        compose.activityRule.scenario.recreate()
+        if (compose.onAllNodes(hasText("Save secret")).fetchSemanticsNodes().isEmpty()) click("Secrets")
+        val field = compose.onNode(hasText("Value") and hasSetTextAction()).fetchSemanticsNode()
+        assertEquals("", field.config[SemanticsProperties.EditableText].text)
+    }
+
+    @Test
+    fun switchingRetentionOffErasesWhatWasKept() {
+        app.keepContent = true
+        val id = insertFailure("r")
+        runBlocking { app.db.deliveryLogs().recordAttempt(id, DeliveryStatus.SUCCESS, 1, keepPayload = true) }
+        click("Logs")
+        click("Keep content of delivered notifications")
+        await("erased.")
+        assertEquals(false, app.keepContent)
+        assertNull(runBlocking { app.db.deliveryLogs().find(id) }?.text)
+    }
+
+    @Test
+    fun exportFilesAreTruncatedAndBounded() {
+        val file = File(app.cacheDir, "export.json")
+        val uri = Uri.fromFile(file)
+        file.writeText("x".repeat(100))
+        app.contentResolver.write(uri, "{}")
+        assertEquals("{}", app.contentResolver.read(uri))
+        file.writeText("x".repeat(1_000_001))
+        assertThrows(IOException::class.java) { app.contentResolver.read(uri) }
+        file.delete()
     }
 
     private fun savedRule() = runBlocking { app.db.rules().observeAll().first().single() }

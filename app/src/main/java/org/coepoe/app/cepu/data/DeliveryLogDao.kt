@@ -34,6 +34,12 @@ interface DeliveryLogDao {
     )
     suspend fun requeue(id: Long): Int
 
+    @Query("SELECT id FROM delivery_logs WHERE status = 'QUEUED'")
+    suspend fun queuedIds(): List<Long>
+
+    @Query("UPDATE delivery_logs SET title = NULL, text = NULL, responseSnippet = NULL WHERE status = 'SUCCESS'")
+    suspend fun clearDeliveredContent()
+
     /** Failed deliveries of a rule since its last success. */
     @Query(
         """

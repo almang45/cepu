@@ -1,8 +1,10 @@
 package org.coepoe.app.cepu.ui
 
 import android.content.ContentResolver
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.text.format.DateUtils
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,7 +111,14 @@ fun LogsScreen(app: CepuApp) {
                             openId = null
                             // The app scope: a retry must not stop between the two steps when the screen closes.
                             app.scope.launch {
-                                if (app.db.deliveryLogs().requeue(log.id) > 0) WebhookWorker.enqueue(app, log.id)
+                                try {
+                                    WebhookWorker.retry(app, log.id)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    // The row stays FAILED, so the user can see it and try again.
+                                    Log.e("LogsScreen", "Retry failed: ${e.javaClass.simpleName}")
+                                }
                             }
                         },
                     ) { Text("Retry") }
@@ -132,6 +142,10 @@ private fun ConfigActions(app: CepuApp) {
                 withContext(Dispatchers.IO) { block() }
             } catch (e: IOException) {
                 "File error: ${e.message}"
+            } catch (_: SecurityException) {
+                "The file app refused access."
+            } catch (e: SQLiteException) {
+                "Storage error: ${e.javaClass.simpleName}"
             }
         }
     }
@@ -140,7 +154,7 @@ private fun ConfigActions(app: CepuApp) {
         if (uri != null) {
             run {
                 app.contentResolver.write(uri, app.config.export())
-                "Rules exported. Secret values are not included."
+                "Rules exported. Values from Secrets are not included; anything typed into a rule is."
             }
         }
     }
@@ -150,15 +164,21 @@ private fun ConfigActions(app: CepuApp) {
 
     Column(Modifier.padding(16.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { export.launch("cepu-rules.json") }) { Text("Export rules") }
+            OutlinedButton(onClick = { app.orToast { export.launch("cepu-rules.json") } }) { Text("Export rules") }
             // Not only application/json: file managers often report another type for .json files.
-            OutlinedButton(onClick = { import.launch(arrayOf("*/*")) }) { Text("Import rules") }
+            OutlinedButton(onClick = { app.orToast { import.launch(arrayOf("*/*")) } }) { Text("Import rules") }
             OutlinedButton(onClick = { confirmRevert = true }) { Text("Revert last import") }
         }
         Row(
             Modifier.fillMaxWidth().toggleable(keepContent, role = Role.Switch) {
                 keepContent = it
                 app.keepContent = it
+                if (!it) {
+                    run {
+                        app.db.deliveryLogs().clearDeliveredContent()
+                        "Content of delivered notifications erased."
+                    }
+                }
             }.padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -201,13 +221,13 @@ private fun ImportResult.describe(): String =
                 if (missingSecrets.isEmpty()) "" else "\nAdd these secrets: ${missingSecrets.joinToString()}"
     }
 
-private fun ContentResolver.write(uri: Uri, text: String) {
+internal fun ContentResolver.write(uri: Uri, text: String) {
     // "wt" truncates; plain "w" can leave the tail of a longer old file.
     val out = openOutputStream(uri, "wt") ?: throw IOException("cannot open the file")
     out.use { it.write(text.toByteArray()) }
 }
 
-private fun ContentResolver.read(uri: Uri): String {
+internal fun ContentResolver.read(uri: Uri): String {
     val input = openInputStream(uri) ?: throw IOException("cannot open the file")
     return input.source().buffer().use {
         if (it.request(MAX_IMPORT_BYTES + 1)) throw IOException("the file is too large to be a rule export")

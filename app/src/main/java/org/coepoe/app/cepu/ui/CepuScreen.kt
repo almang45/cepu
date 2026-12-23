@@ -1,5 +1,9 @@
 package org.coepoe.app.cepu.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.database.sqlite.SQLiteException
+import android.widget.Toast
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,6 +54,23 @@ fun CepuScreen(app: CepuApp, resumes: Int) {
         }
     }
 }
+
+/** Runs a database write and returns the problem to show, or null. */
+suspend fun storageError(write: suspend () -> Unit): String? =
+    try {
+        write()
+        null
+    } catch (e: SQLiteException) {
+        "Not saved: ${e.javaClass.simpleName}. Is the storage full?"
+    }
+
+/** Some devices lack a settings screen or a file picker. */
+fun Context.orToast(open: () -> Unit) =
+    try {
+        open()
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, "This device has no app for that", Toast.LENGTH_LONG).show()
+    }
 
 @Composable
 fun ConfirmDialog(text: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {

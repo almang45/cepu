@@ -56,6 +56,7 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             Log.e(TAG, "Delivery $logId failed unexpectedly: $name")
             if (runAttemptCount < MAX_UNEXPECTED_RETRIES) return@withContext Result.retry()
             logs.recordAttempt(logId, DeliveryStatus.FAILED, runAttemptCount + 1, error = "Unexpected error: $name")
+            logs.find(logId)?.let { activeRule(it) }?.let { app.alertOnFailureStreak(it) }
             Result.success()
         }
     }
@@ -69,7 +70,7 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val wait = throttle.reserve(log.ruleId, throttleMs, SystemClock.elapsedRealtime())
         if (wait > maxWaitMs) {
             // Replaces this job, so nothing may follow.
-            enqueue(app, log.id, wait)
+            enqueue(app, log.id, wait, ExistingWorkPolicy.REPLACE)
             return Result.success()
         }
         delay(wait)
@@ -108,8 +109,9 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             logs.recordAttempt(
                 log.id, status, attempt, reply.httpCode, reply.latencyMs, reply.snippet, reply.error, app.keepContent,
             )
+            if (status == DeliveryStatus.FAILED) app.alertOnFailureStreak(rule)
+            if (status == DeliveryStatus.SUCCESS) app.clearFailureAlert(rule)
         }
-        if (status == DeliveryStatus.FAILED) app.alertOnFailureStreak(rule)
         return if (status == DeliveryStatus.QUEUED) Result.retry() else Result.success()
     }
 
@@ -136,11 +138,16 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
          * Returns once the job is stored. A [slotDelayMs] above 0 means its throttle slot is already taken.
          * shortcut: Doze can release several delayed jobs at once, unspaced; store slot times if servers mind.
          */
-        suspend fun enqueue(context: Context, logId: Long, slotDelayMs: Long = 0) {
+        suspend fun enqueue(
+            context: Context,
+            logId: Long,
+            slotDelayMs: Long = 0,
+            policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
+        ) {
             // Unique per row, so two workers can never deliver the same one.
             WorkManager.getInstance(context).enqueueUniqueWork(
                 workName(logId),
-                ExistingWorkPolicy.REPLACE,
+                policy,
                 OneTimeWorkRequestBuilder<WebhookWorker>()
                     .setInputData(workDataOf(LOG_ID to logId, SLOT_RESERVED to (slotDelayMs > 0)))
                     .setInitialDelay(slotDelayMs, TimeUnit.MILLISECONDS)
@@ -151,6 +158,29 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                         TimeUnit.MILLISECONDS,
                     ).build(),
             ).await()
+        }
+
+        /** Sends a finished delivery again. Throws when it cannot be queued; the row is then FAILED again. */
+        suspend fun retry(app: CepuApp, logId: Long) {
+            if (app.db.deliveryLogs().requeue(logId) == 0) return
+            try {
+                // The finished job may not be stored as finished yet, and KEEP would then drop this one.
+                enqueue(app, logId, policy = ExistingWorkPolicy.REPLACE)
+            } catch (e: Exception) {
+                app.db.deliveryLogs().recordAttempt(logId, DeliveryStatus.FAILED, 0, error = "Could not queue the retry")
+                throw e
+            }
+        }
+
+        /** Covers a process that died after storing a row and before storing its job. */
+        suspend fun resumeQueued(app: CepuApp) {
+            try {
+                app.db.deliveryLogs().queuedIds().forEach { enqueue(app, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not resume queued deliveries: ${e.javaClass.simpleName}")
+            }
         }
     }
 }

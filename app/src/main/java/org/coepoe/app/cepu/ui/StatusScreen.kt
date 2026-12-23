@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.format.DateUtils
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -63,7 +64,7 @@ fun StatusScreen(app: CepuApp, resumes: Int) {
             Text("Last notification: " + remember(resumes) { app.lastEvent() })
         } else {
             Text("Cepu cannot read notifications until you allow it.")
-            Button(onClick = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
+            Button(onClick = { context.open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
                 Text("Allow notification access")
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -73,7 +74,7 @@ fun StatusScreen(app: CepuApp, resumes: Int) {
                 )
                 OutlinedButton(
                     onClick = {
-                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app.packageUri()))
+                        context.open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app.packageUri()))
                     },
                 ) { Text("Open App info") }
             }
@@ -82,7 +83,7 @@ fun StatusScreen(app: CepuApp, resumes: Int) {
         Heading("Battery optimization: " + if (batteryExempt) "off for Cepu" else "still on")
         if (!batteryExempt) {
             Text("Required: with it on, Android delays deliveries and may stop Cepu.")
-            Button(onClick = { context.startActivity(batteryExemptionIntent(app)) }) { Text("Turn off for Cepu") }
+            Button(onClick = { context.open(batteryExemptionIntent(app)) }) { Text("Turn off for Cepu") }
         }
 
         FailureAlerts(app, resumes)
@@ -100,7 +101,16 @@ private fun FailureAlerts(app: CepuApp, resumes: Int) {
         val state = app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
         mutableStateOf(state == PackageManager.PERMISSION_GRANTED)
     }
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
+    val activity = LocalActivity.current
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        allowed = it
+        // After a final refusal Android no longer asks, so only the settings screen is left.
+        if (!it && activity?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == false) {
+            activity.open(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName),
+            )
+        }
+    }
     Heading("Failure alerts: " + if (allowed) "on" else "off")
     if (!allowed) {
         Text("Optional: get a notification when a rule fails three times in a row.")
@@ -115,6 +125,8 @@ private fun Heading(text: String) =
         Modifier.padding(top = 8.dp).semantics { heading() },
         style = MaterialTheme.typography.titleMedium,
     )
+
+private fun Context.open(intent: Intent) = orToast { startActivity(intent) }
 
 private fun Context.packageUri(): Uri = "package:$packageName".toUri()
 

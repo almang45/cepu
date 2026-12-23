@@ -270,7 +270,7 @@ class DeliveryTest {
     }
 
     @Test
-    fun threeFailuresInARowRaiseOneAlert() {
+    fun threeFailuresInARowRaiseAnAlertUntilTheNextSuccess() {
         shell("pm grant ${app.packageName} android.permission.POST_NOTIFICATIONS")
         val manager = app.getSystemService(NotificationManager::class.java)
         save(rule())
@@ -284,6 +284,37 @@ class DeliveryTest {
         repeat(2) { fail() }
         SystemClock.sleep(500)
         assertEquals(listOf("test"), manager.activeNotifications.map { it.tag })
-        manager.cancelAll()
+        ok()
+        awaitStatus(enqueue(), DeliveryStatus.SUCCESS)
+        SystemClock.sleep(500)
+        assertEquals(0, manager.activeNotifications.size)
+    }
+
+    @Test
+    fun deliveredContentIsKeptOnlyWithTheSwitchOn() {
+        save(rule())
+        repeat(2) { ok() }
+        app.keepContent = true
+        val kept = awaitStatus(enqueue(), DeliveryStatus.SUCCESS)
+        app.keepContent = false
+        assertEquals("x" to "ok", kept.text to kept.responseSnippet)
+        val erased = awaitStatus(enqueue(), DeliveryStatus.SUCCESS)
+        assertEquals(null to null, erased.text to erased.responseSnippet)
+    }
+
+    @Test
+    fun aRowWithoutAJobIsResumed() {
+        save(rule())
+        ok()
+        val id = runBlocking {
+            app.db.deliveryLogs().insert(
+                DeliveryLogEntity(
+                    eventId = "e", ruleId = "test", packageName = "p", appName = "App",
+                    title = "t", text = "x", postedAt = 0, createdAt = System.currentTimeMillis(),
+                ),
+            )
+        }
+        runBlocking { WebhookWorker.resumeQueued(app) }
+        awaitStatus(id, DeliveryStatus.SUCCESS)
     }
 }

@@ -62,6 +62,7 @@ class RuleDraftTest {
             rule.copy(match = MatchConfig(packages.toList()), action = rule.action.copy(url = url)).mayLoopThroughTelegram()
         assertTrue(loops("https://api.telegram.org/bot1/sendMessage"))
         assertTrue(loops("https://api.telegram.org/bot1/sendMessage", "org.telegram.messenger"))
+        assertTrue(loops("https://api.telegram.org/bot1/sendMessage", "org.thunderdog.challegram"))
         assertFalse(loops("https://api.telegram.org/bot1/sendMessage", "com.bank"))
         assertFalse(loops("https://example.com", "org.telegram.messenger"))
     }

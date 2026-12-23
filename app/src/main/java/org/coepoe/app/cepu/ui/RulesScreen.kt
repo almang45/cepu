@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -51,6 +52,7 @@ fun RulesScreen(app: CepuApp, onEdit: (RuleDraft) -> Unit) {
     val scope = rememberCoroutineScope()
     val rules by remember { app.db.rules().observeAll() }.collectAsState(null)
     var secretNames by remember { mutableStateOf(app.secrets.names()) }
+    var error by remember { mutableStateOf<String?>(null) }
     var showSecrets by remember { mutableStateOf(false) }
 
     Column {
@@ -58,6 +60,7 @@ fun RulesScreen(app: CepuApp, onEdit: (RuleDraft) -> Unit) {
             Button(onClick = { onEdit(RuleDraft()) }) { Text("New rule") }
             OutlinedButton(onClick = { showSecrets = true }) { Text("Secrets") }
         }
+        error?.let { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
         if (rules?.isEmpty() == true) Text("No rules yet.", Modifier.padding(16.dp))
         LazyColumn {
             items(rules.orEmpty(), key = { it.id }) { entity ->
@@ -83,7 +86,11 @@ fun RulesScreen(app: CepuApp, onEdit: (RuleDraft) -> Unit) {
                         Switch(
                             checked = rule.enabled,
                             onCheckedChange = {
-                                scope.launch { app.db.rules().setEnabled(rule.id, it, System.currentTimeMillis()) }
+                                scope.launch {
+                                    error = storageError {
+                                        app.db.rules().setEnabled(rule.id, it, System.currentTimeMillis())
+                                    }
+                                }
                             },
                             modifier = Modifier.semantics { contentDescription = "${rule.name} enabled" },
                         )
@@ -95,14 +102,20 @@ fun RulesScreen(app: CepuApp, onEdit: (RuleDraft) -> Unit) {
         }
     }
     if (showSecrets) {
-        SecretsDialog(app, secretNames, onChange = { secretNames = app.secrets.names() }) { showSecrets = false }
+        SecretsDialog(app, scope, secretNames, onChange = { secretNames = app.secrets.names() }) { showSecrets = false }
     }
 }
 
 /** Values can be set or replaced but never shown again. */
 @Composable
-private fun SecretsDialog(app: CepuApp, names: Set<String>, onChange: () -> Unit, onClose: () -> Unit) {
-    val scope = rememberCoroutineScope()
+private fun SecretsDialog(
+    app: CepuApp,
+    // The screen's scope: closing the dialog must not stop a save or the refresh after it.
+    scope: CoroutineScope,
+    names: Set<String>,
+    onChange: () -> Unit,
+    onClose: () -> Unit,
+) {
     var name by remember { mutableStateOf("") }
     // Not rememberSaveable: that would hand the plain value to the system.
     var value by remember { mutableStateOf("") }
