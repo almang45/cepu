@@ -103,16 +103,25 @@ private val RuleConfig.templates: List<String>
 
 fun RuleConfig.secretNames(): Set<String> = templates.flatMap(TemplateRenderer::secretNames).toSet()
 
+private const val TELEGRAM_X = "org.thunderdog.challegram"
+
+/** True when the bot's own message could show up as a Telegram notification and trigger this rule again. */
+fun RuleConfig.mayLoopThroughTelegram(): Boolean =
+    "api.telegram.org" in action.url &&
+        (match.packages.isEmpty() || match.packages.any { it.startsWith("org.telegram.") || it == TELEGRAM_X })
+
 /** Every problem that would make this rule fail at delivery time; empty when it is valid. */
 fun RuleConfig.validate(): List<String> =
     buildList {
         if (id.isBlank()) add("id is blank")
         if (name.isBlank()) add("name is blank")
         match.packages.filterNot(PACKAGE_NAME::matches).forEach { add("package '$it' is not a package name") }
+        if (match.packages.toSet().size != match.packages.size) add("a package is listed twice")
         regexError("titleRegex", match.titleRegex)?.let(::add)
         regexError("textRegex", match.textRegex)?.let(::add)
         if (action.method !in METHODS) add("method must be one of $METHODS")
         if (action.method == "GET" && action.bodyTemplate != null) add("GET cannot have a bodyTemplate")
+        if (action.bodyTemplate.orEmpty().length > MAX_BODY_CHARS) add("bodyTemplate is longer than $MAX_BODY_CHARS characters")
         if (action.maxRetries !in MAX_RETRIES) add("maxRetries must be in $MAX_RETRIES")
         if (action.timeoutSec !in TIMEOUT_SEC) add("timeoutSec must be in $TIMEOUT_SEC")
         if (action.throttleMs !in THROTTLE_MS) add("throttleMs must be in $THROTTLE_MS")
@@ -136,6 +145,9 @@ fun RuleConfig.validate(): List<String> =
 private val METHODS = setOf("POST", "PUT", "PATCH", "GET")
 
 private val PACKAGE_NAME = Regex("""[A-Za-z]\w*(\.\w+)*""")
+
+// The editor keeps its text in saved instance state, which Android limits to about 1 MB.
+private const val MAX_BODY_CHARS = 50_000
 
 // Bounded so a dead endpoint cannot keep notification content queued for days.
 private val MAX_RETRIES = 0..10

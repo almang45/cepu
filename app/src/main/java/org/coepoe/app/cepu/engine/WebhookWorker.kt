@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.coepoe.app.cepu.CepuApp
@@ -55,6 +56,7 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             Log.e(TAG, "Delivery $logId failed unexpectedly: $name")
             if (runAttemptCount < MAX_UNEXPECTED_RETRIES) return@withContext Result.retry()
             logs.recordAttempt(logId, DeliveryStatus.FAILED, runAttemptCount + 1, error = "Unexpected error: $name")
+            logs.find(logId)?.let { activeRule(it) }?.let { app.alertOnFailureStreak(it) }
             Result.success()
         }
     }
@@ -68,7 +70,7 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val wait = throttle.reserve(log.ruleId, throttleMs, SystemClock.elapsedRealtime())
         if (wait > maxWaitMs) {
             // Replaces this job, so nothing may follow.
-            enqueue(app, log.id, wait)
+            enqueue(app, log.id, wait, ExistingWorkPolicy.REPLACE)
             return Result.success()
         }
         delay(wait)
@@ -82,9 +84,9 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val request = try {
             buildRequest(rule, log, app.secrets::get)
         } catch (e: UndeliverableException) {
-            return fail(log, e.message)
+            return fail(rule, log, e.message)
         } catch (_: SecretLostException) {
-            return fail(log, "A secret could not be decrypted; enter it again")
+            return fail(rule, log, SECRET_LOST)
         }
         return send(rule, log, request)
     }
@@ -93,40 +95,29 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         app.db.rules().find(log.ruleId)?.takeIf { it.enabled }?.toConfig()
 
     private suspend fun send(rule: RuleConfig, log: DeliveryLogEntity, request: Request): Result {
-        val timeout = rule.action.timeoutSec.toLong()
-        val client = app.http.newBuilder()
-            .callTimeout(timeout, TimeUnit.SECONDS)
-            .readTimeout(timeout, TimeUnit.SECONDS)
-            .writeTimeout(timeout, TimeUnit.SECONDS)
-            .build()
-        val start = SystemClock.elapsedRealtime()
-        var error: String? = null
-        val response = try {
-            client.newCall(request).await()
-        } catch (e: IOException) {
-            // Not e.message or the rendered host: both may hold a secret. The host in the template cannot.
-            error = listOfNotNull(rule.action.url.toHttpUrlOrNull()?.host, e.javaClass.simpleName).joinToString(": ")
-            null
+        val reply = app.http.send(rule, request)
+        // Counted in the row, not by runAttemptCount, which also grows when the system stops a worker.
+        val attempt = log.attempt + 1
+        val outcome = classify(reply.httpCode)
+        val status = when {
+            outcome == Outcome.DELIVERED -> DeliveryStatus.SUCCESS
+            outcome == Outcome.RETRY && attempt <= rule.action.maxRetries -> DeliveryStatus.QUEUED
+            else -> DeliveryStatus.FAILED
         }
         // The server has answered, so a stopped worker must still record it or the webhook is sent twice.
-        return withContext(NonCancellable) {
-            val snippet = response?.use { it.snippet() }
-            // Counted in the row, not by runAttemptCount, which also grows when the system stops a worker.
-            val attempt = log.attempt + 1
-            val outcome = classify(response?.code)
-            val status = when {
-                outcome == Outcome.DELIVERED -> DeliveryStatus.SUCCESS
-                outcome == Outcome.RETRY && attempt <= rule.action.maxRetries -> DeliveryStatus.QUEUED
-                else -> DeliveryStatus.FAILED
-            }
-            val latencyMs = SystemClock.elapsedRealtime() - start
-            logs.recordAttempt(log.id, status, attempt, response?.code, latencyMs, snippet, error)
-            if (status == DeliveryStatus.QUEUED) Result.retry() else Result.success()
+        withContext(NonCancellable) {
+            logs.recordAttempt(
+                log.id, status, attempt, reply.httpCode, reply.latencyMs, reply.snippet, reply.error, app.keepContent,
+            )
+            if (status == DeliveryStatus.FAILED) app.alertOnFailureStreak(rule)
+            if (status == DeliveryStatus.SUCCESS) app.clearFailureAlert(rule)
         }
+        return if (status == DeliveryStatus.QUEUED) Result.retry() else Result.success()
     }
 
-    private suspend fun fail(log: DeliveryLogEntity, error: String?): Result {
+    private suspend fun fail(rule: RuleConfig, log: DeliveryLogEntity, error: String?): Result {
         logs.recordAttempt(log.id, DeliveryStatus.FAILED, log.attempt + 1, error = error)
+        app.alertOnFailureStreak(rule)
         return Result.success()
     }
 
@@ -147,11 +138,16 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
          * Returns once the job is stored. A [slotDelayMs] above 0 means its throttle slot is already taken.
          * shortcut: Doze can release several delayed jobs at once, unspaced; store slot times if servers mind.
          */
-        suspend fun enqueue(context: Context, logId: Long, slotDelayMs: Long = 0) {
+        suspend fun enqueue(
+            context: Context,
+            logId: Long,
+            slotDelayMs: Long = 0,
+            policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
+        ) {
             // Unique per row, so two workers can never deliver the same one.
             WorkManager.getInstance(context).enqueueUniqueWork(
                 workName(logId),
-                ExistingWorkPolicy.REPLACE,
+                policy,
                 OneTimeWorkRequestBuilder<WebhookWorker>()
                     .setInputData(workDataOf(LOG_ID to logId, SLOT_RESERVED to (slotDelayMs > 0)))
                     .setInitialDelay(slotDelayMs, TimeUnit.MILLISECONDS)
@@ -163,7 +159,56 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                     ).build(),
             ).await()
         }
+
+        /** Sends a finished delivery again. Throws when it cannot be queued; the row is then FAILED again. */
+        suspend fun retry(app: CepuApp, logId: Long) {
+            if (app.db.deliveryLogs().requeue(logId) == 0) return
+            try {
+                // The finished job may not be stored as finished yet, and KEEP would then drop this one.
+                enqueue(app, logId, policy = ExistingWorkPolicy.REPLACE)
+            } catch (e: Exception) {
+                app.db.deliveryLogs().recordAttempt(logId, DeliveryStatus.FAILED, 0, error = "Could not queue the retry")
+                throw e
+            }
+        }
+
+        /** Covers a process that died after storing a row and before storing its job. */
+        suspend fun resumeQueued(app: CepuApp) {
+            try {
+                app.db.deliveryLogs().queuedIds().forEach { enqueue(app, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Could not resume queued deliveries: ${e.javaClass.simpleName}")
+            }
+        }
     }
+}
+
+const val SECRET_LOST = "A secret could not be decrypted; enter it again"
+
+/** [httpCode] is null and [error] is set when no response arrived. */
+class Reply(val httpCode: Int?, val latencyMs: Long, val snippet: String?, val error: String?)
+
+/** Once the server has answered, this returns the reply even if the caller was cancelled. */
+suspend fun OkHttpClient.send(rule: RuleConfig, request: Request): Reply {
+    val timeout = rule.action.timeoutSec.toLong()
+    val client = newBuilder()
+        .callTimeout(timeout, TimeUnit.SECONDS)
+        .readTimeout(timeout, TimeUnit.SECONDS)
+        .writeTimeout(timeout, TimeUnit.SECONDS)
+        .build()
+    val start = SystemClock.elapsedRealtime()
+    var error: String? = null
+    val response = try {
+        client.newCall(request).await()
+    } catch (e: IOException) {
+        // Not e.message or the rendered host: both may hold a secret. The host in the template cannot.
+        error = listOfNotNull(rule.action.url.toHttpUrlOrNull()?.host, e.javaClass.simpleName).joinToString(": ")
+        null
+    }
+    val snippet = withContext(NonCancellable) { response?.use { it.snippet() } }
+    return Reply(response?.code, SystemClock.elapsedRealtime() - start, snippet, error)
 }
 
 enum class Outcome { DELIVERED, RETRY, REJECTED }

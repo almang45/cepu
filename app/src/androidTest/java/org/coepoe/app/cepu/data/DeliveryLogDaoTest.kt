@@ -3,6 +3,7 @@ package org.coepoe.app.cepu.data
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -58,5 +59,42 @@ class DeliveryLogDaoTest {
 
         val left = (listOf(orphaned, oldQueued, old, excess) + newest).filter { dao.find(it) != null }
         assertEquals(listOf(oldQueued) + newest, left)
+    }
+
+    @Test
+    fun onlyFinishedFailuresCanBeRequeued() = runBlocking {
+        val failed = insert()
+        dao.recordAttempt(failed, DeliveryStatus.FAILED, attempt = 6, httpCode = 500, responseSnippet = "x", error = "e")
+        val delivered = insert(DeliveryStatus.SUCCESS)
+
+        assertEquals(listOf(1, 1, 0, 0), listOf(failed, insert(DeliveryStatus.SKIPPED), delivered, insert()).map { dao.requeue(it) })
+        val row = checkNotNull(dao.find(failed))
+        assertEquals(DeliveryStatus.QUEUED to 0, row.status to row.attempt)
+        assertEquals(listOf(null, null, null), listOf(row.httpCode, row.responseSnippet, row.error))
+        assertEquals("text", row.text)
+    }
+
+    @Test
+    fun countsFailuresSinceTheLastSuccess() = runBlocking {
+        assertEquals(0, dao.failureStreak("r"))
+        listOf(DeliveryStatus.FAILED, DeliveryStatus.SUCCESS, DeliveryStatus.FAILED, DeliveryStatus.SKIPPED, DeliveryStatus.FAILED)
+            .forEach { insert(it) }
+        assertEquals(2, dao.failureStreak("r"))
+        assertEquals(0, dao.failureStreak("other"))
+        assertEquals(3, dao.observeRecent(failedOnly = true).first().size)
+        assertEquals(1, dao.observeCount(DeliveryStatus.SUCCESS, since = 0).first())
+    }
+
+    @Test
+    fun clearingDeliveredContentLeavesFailuresAlone() = runBlocking {
+        val delivered = insert()
+        dao.recordAttempt(delivered, DeliveryStatus.SUCCESS, attempt = 1, responseSnippet = "echo", keepPayload = true)
+        val failed = insert(DeliveryStatus.FAILED)
+
+        dao.clearDeliveredContent()
+
+        val row = checkNotNull(dao.find(delivered))
+        assertEquals(listOf(null, null, null), listOf(row.title, row.text, row.responseSnippet))
+        assertEquals("text", dao.find(failed)?.text)
     }
 }

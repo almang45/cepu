@@ -1,6 +1,6 @@
 # Cepu
 
-Aplikasi Android yang meneruskan notifikasi ke webhook HTTP yang bisa dikonfigurasi. Status: engine pengiriman jalan, UI belum ada.
+Aplikasi Android yang meneruskan notifikasi ke webhook HTTP yang bisa dikonfigurasi. Rules dibuat di app-nya sendiri; belum diuji di HP fisik.
 
 ## Build
 

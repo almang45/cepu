@@ -40,6 +40,8 @@ class RuleConfigTest {
             "maxRetries" to action { copy(maxRetries = 11) },
             "package 'com.bca '" to valid.copy(match = MatchConfig(listOf("com.bca "))),
             "package ''" to valid.copy(match = MatchConfig(listOf(""))),
+            "a package is listed twice" to valid.copy(match = MatchConfig(listOf("com.bca", "com.bca"))),
+            "bodyTemplate is longer" to action { copy(bodyTemplate = "\"${"x".repeat(50_000)}\"") },
             "unclosed" to action { copy(headers = json + ("X-Key" to "{{secret.K}")) },
             "url host" to action { copy(url = "https://{{title}}/h") },
             "url host may" to action { copy(url = "https://example.com{{text}}") },

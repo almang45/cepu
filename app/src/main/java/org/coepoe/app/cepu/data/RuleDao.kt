@@ -19,6 +19,9 @@ interface RuleDao {
     @Upsert
     suspend fun upsert(rules: List<RuleEntity>)
 
+    @Query("UPDATE rules SET enabled = :enabled, updatedAt = :now WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean, now: Long)
+
     @Query("DELETE FROM rules WHERE id = :id")
     suspend fun delete(id: String)
 
