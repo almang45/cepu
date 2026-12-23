@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.coepoe.app.cepu.CepuApp
@@ -82,9 +83,9 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         val request = try {
             buildRequest(rule, log, app.secrets::get)
         } catch (e: UndeliverableException) {
-            return fail(log, e.message)
+            return fail(rule, log, e.message)
         } catch (_: SecretLostException) {
-            return fail(log, "A secret could not be decrypted; enter it again")
+            return fail(rule, log, SECRET_LOST)
         }
         return send(rule, log, request)
     }
@@ -93,40 +94,28 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
         app.db.rules().find(log.ruleId)?.takeIf { it.enabled }?.toConfig()
 
     private suspend fun send(rule: RuleConfig, log: DeliveryLogEntity, request: Request): Result {
-        val timeout = rule.action.timeoutSec.toLong()
-        val client = app.http.newBuilder()
-            .callTimeout(timeout, TimeUnit.SECONDS)
-            .readTimeout(timeout, TimeUnit.SECONDS)
-            .writeTimeout(timeout, TimeUnit.SECONDS)
-            .build()
-        val start = SystemClock.elapsedRealtime()
-        var error: String? = null
-        val response = try {
-            client.newCall(request).await()
-        } catch (e: IOException) {
-            // Not e.message or the rendered host: both may hold a secret. The host in the template cannot.
-            error = listOfNotNull(rule.action.url.toHttpUrlOrNull()?.host, e.javaClass.simpleName).joinToString(": ")
-            null
+        val reply = app.http.send(rule, request)
+        // Counted in the row, not by runAttemptCount, which also grows when the system stops a worker.
+        val attempt = log.attempt + 1
+        val outcome = classify(reply.httpCode)
+        val status = when {
+            outcome == Outcome.DELIVERED -> DeliveryStatus.SUCCESS
+            outcome == Outcome.RETRY && attempt <= rule.action.maxRetries -> DeliveryStatus.QUEUED
+            else -> DeliveryStatus.FAILED
         }
         // The server has answered, so a stopped worker must still record it or the webhook is sent twice.
-        return withContext(NonCancellable) {
-            val snippet = response?.use { it.snippet() }
-            // Counted in the row, not by runAttemptCount, which also grows when the system stops a worker.
-            val attempt = log.attempt + 1
-            val outcome = classify(response?.code)
-            val status = when {
-                outcome == Outcome.DELIVERED -> DeliveryStatus.SUCCESS
-                outcome == Outcome.RETRY && attempt <= rule.action.maxRetries -> DeliveryStatus.QUEUED
-                else -> DeliveryStatus.FAILED
-            }
-            val latencyMs = SystemClock.elapsedRealtime() - start
-            logs.recordAttempt(log.id, status, attempt, response?.code, latencyMs, snippet, error)
-            if (status == DeliveryStatus.QUEUED) Result.retry() else Result.success()
+        withContext(NonCancellable) {
+            logs.recordAttempt(
+                log.id, status, attempt, reply.httpCode, reply.latencyMs, reply.snippet, reply.error, app.keepContent,
+            )
         }
+        if (status == DeliveryStatus.FAILED) app.alertOnFailureStreak(rule)
+        return if (status == DeliveryStatus.QUEUED) Result.retry() else Result.success()
     }
 
-    private suspend fun fail(log: DeliveryLogEntity, error: String?): Result {
+    private suspend fun fail(rule: RuleConfig, log: DeliveryLogEntity, error: String?): Result {
         logs.recordAttempt(log.id, DeliveryStatus.FAILED, log.attempt + 1, error = error)
+        app.alertOnFailureStreak(rule)
         return Result.success()
     }
 
@@ -164,6 +153,32 @@ class WebhookWorker(context: Context, params: WorkerParameters) : CoroutineWorke
             ).await()
         }
     }
+}
+
+const val SECRET_LOST = "A secret could not be decrypted; enter it again"
+
+/** [httpCode] is null and [error] is set when no response arrived. */
+class Reply(val httpCode: Int?, val latencyMs: Long, val snippet: String?, val error: String?)
+
+/** Once the server has answered, this returns the reply even if the caller was cancelled. */
+suspend fun OkHttpClient.send(rule: RuleConfig, request: Request): Reply {
+    val timeout = rule.action.timeoutSec.toLong()
+    val client = newBuilder()
+        .callTimeout(timeout, TimeUnit.SECONDS)
+        .readTimeout(timeout, TimeUnit.SECONDS)
+        .writeTimeout(timeout, TimeUnit.SECONDS)
+        .build()
+    val start = SystemClock.elapsedRealtime()
+    var error: String? = null
+    val response = try {
+        client.newCall(request).await()
+    } catch (e: IOException) {
+        // Not e.message or the rendered host: both may hold a secret. The host in the template cannot.
+        error = listOfNotNull(rule.action.url.toHttpUrlOrNull()?.host, e.javaClass.simpleName).joinToString(": ")
+        null
+    }
+    val snippet = withContext(NonCancellable) { response?.use { it.snippet() } }
+    return Reply(response?.code, SystemClock.elapsedRealtime() - start, snippet, error)
 }
 
 enum class Outcome { DELIVERED, RETRY, REJECTED }

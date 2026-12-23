@@ -1,5 +1,6 @@
 package org.coepoe.app.cepu.engine
 
+import android.app.NotificationManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -10,11 +11,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.HeldCertificate
 import org.coepoe.app.cepu.CepuApp
+import org.coepoe.app.cepu.LocalHttpsServer
 import org.coepoe.app.cepu.data.ActionConfig
 import org.coepoe.app.cepu.data.DeliveryLogEntity
 import org.coepoe.app.cepu.data.DeliveryStatus
@@ -26,6 +25,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.concurrent.TimeUnit
@@ -36,9 +36,11 @@ class DeliveryTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val app = instrumentation.targetContext.applicationContext as CepuApp
     private val listener = "${app.packageName}/${WatcherListenerService::class.java.name}"
-    private val originalHttp = app.http
     private val originalMaxWait = WebhookWorker.maxWaitMs
-    private val server = MockWebServer()
+
+    @get:Rule
+    val local = LocalHttpsServer(app)
+    private val server get() = local.server
 
     private fun shell(command: String) =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
@@ -80,20 +82,15 @@ class DeliveryTest {
         }
     }
 
-    private fun takeRequest(seconds: Long = 30): RecordedRequest? = server.takeRequest(seconds, TimeUnit.SECONDS)
+    private fun takeRequest(seconds: Long = 30) = local.takeRequest(seconds)
 
     private fun RecordedRequest.json(key: String) =
         Json.parseToJsonElement(checkNotNull(body).utf8()).jsonObject.getValue(key).jsonPrimitive.content
 
-    private fun ok() = server.enqueue(MockResponse(body = "ok"))
+    private fun ok() = local.ok()
 
     @Before
     fun start() {
-        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
-        server.useHttps(HandshakeCertificates.Builder().heldCertificate(certificate).build().sslSocketFactory())
-        server.start()
-        val trust = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
-        app.http = originalHttp.newBuilder().sslSocketFactory(trust.sslSocketFactory(), trust.trustManager).build()
         app.secrets.put("TEST_KEY", "s3cret")
         shell("cmd notification allow_listener $listener")
     }
@@ -102,11 +99,11 @@ class DeliveryTest {
     fun stop() {
         shell("cmd connectivity airplane-mode disable")
         shell("cmd notification disallow_listener $listener")
-        app.http = originalHttp
         WebhookWorker.maxWaitMs = originalMaxWait
         app.secrets.delete("TEST_KEY")
         runBlocking { listOf("test", "other").forEach { app.db.rules().delete(it) } }
-        server.close()
+        // Logs outlive their rule, and old rows would count towards a failure streak.
+        app.db.openHelper.writableDatabase.execSQL("DELETE FROM delivery_logs")
     }
 
     @Test
@@ -270,5 +267,23 @@ class DeliveryTest {
         assertNull(takeRequest(seconds = 3))
         setStatus("QUEUED")
         awaitStatus(id, DeliveryStatus.SUCCESS)
+    }
+
+    @Test
+    fun threeFailuresInARowRaiseOneAlert() {
+        shell("pm grant ${app.packageName} android.permission.POST_NOTIFICATIONS")
+        val manager = app.getSystemService(NotificationManager::class.java)
+        save(rule())
+        fun fail() {
+            server.enqueue(MockResponse(code = 400))
+            awaitStatus(enqueue(), DeliveryStatus.FAILED)
+        }
+        repeat(2) { fail() }
+        SystemClock.sleep(500)
+        assertEquals(0, manager.activeNotifications.size)
+        repeat(2) { fail() }
+        SystemClock.sleep(500)
+        assertEquals(listOf("test"), manager.activeNotifications.map { it.tag })
+        manager.cancelAll()
     }
 }

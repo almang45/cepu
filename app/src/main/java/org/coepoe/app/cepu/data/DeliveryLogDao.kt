@@ -3,6 +3,7 @@ package org.coepoe.app.cepu.data
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface DeliveryLogDao {
@@ -11,6 +12,37 @@ interface DeliveryLogDao {
 
     @Query("SELECT * FROM delivery_logs WHERE id = :id")
     suspend fun find(id: Long): DeliveryLogEntity?
+
+    @Query(
+        """
+        SELECT * FROM delivery_logs WHERE NOT :failedOnly OR status = 'FAILED'
+        ORDER BY createdAt DESC, id DESC LIMIT 500
+        """,
+    )
+    fun observeRecent(failedOnly: Boolean): Flow<List<DeliveryLogEntity>>
+
+    @Query("SELECT COUNT(*) FROM delivery_logs WHERE status = :status AND createdAt >= :since")
+    fun observeCount(status: DeliveryStatus, since: Long): Flow<Int>
+
+    /** Makes a finished delivery sendable again with a fresh retry budget; returns 0 if it was not retryable. */
+    @Query(
+        """
+        UPDATE delivery_logs SET status = 'QUEUED', attempt = 0, httpCode = NULL, latencyMs = NULL,
+            responseSnippet = NULL, error = NULL
+        WHERE id = :id AND status IN ('FAILED', 'SKIPPED')
+        """,
+    )
+    suspend fun requeue(id: Long): Int
+
+    /** Failed deliveries of a rule since its last success. */
+    @Query(
+        """
+        SELECT COUNT(*) FROM delivery_logs WHERE ruleId = :ruleId AND status = 'FAILED' AND id > (
+            SELECT COALESCE(MAX(id), 0) FROM delivery_logs WHERE ruleId = :ruleId AND status = 'SUCCESS'
+        )
+        """,
+    )
+    suspend fun failureStreak(ruleId: String): Int
 
     /** On success, clears the content and the response that may echo it, unless [keepPayload] (debugging) is set. */
     @Query(

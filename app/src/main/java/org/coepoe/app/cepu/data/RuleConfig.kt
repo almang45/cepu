@@ -103,6 +103,11 @@ private val RuleConfig.templates: List<String>
 
 fun RuleConfig.secretNames(): Set<String> = templates.flatMap(TemplateRenderer::secretNames).toSet()
 
+/** True when the bot's own message could show up as a Telegram notification and trigger this rule again. */
+fun RuleConfig.mayLoopThroughTelegram(): Boolean =
+    "api.telegram.org" in action.url &&
+        (match.packages.isEmpty() || match.packages.any { it.startsWith("org.telegram.") })
+
 /** Every problem that would make this rule fail at delivery time; empty when it is valid. */
 fun RuleConfig.validate(): List<String> =
     buildList {

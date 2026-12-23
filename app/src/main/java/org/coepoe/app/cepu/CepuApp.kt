@@ -1,6 +1,7 @@
 package org.coepoe.app.cepu
 
 import android.app.Application
+import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -10,6 +11,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import okhttp3.OkHttpClient
 import org.coepoe.app.cepu.data.AppDatabase
+import org.coepoe.app.cepu.data.ConfigBackupManager
 import org.coepoe.app.cepu.data.PruneLogsWorker
 import org.coepoe.app.cepu.data.SecretStore
 import org.coepoe.app.cepu.data.toConfig
@@ -18,6 +20,15 @@ import org.coepoe.app.cepu.engine.RuleMatcher
 class CepuApp : Application() {
     val db: AppDatabase by lazy { AppDatabase.open(this) }
     val secrets: SecretStore by lazy { SecretStore(this) }
+
+    val config: ConfigBackupManager by lazy { ConfigBackupManager(db, secrets::names) }
+
+    private val settings by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
+
+    /** Debugging aid: keeps title, text and response of delivered notifications in the log. */
+    var keepContent: Boolean
+        get() = settings.getBoolean("keepContent", false)
+        set(value) = settings.edit { putBoolean("keepContent", value) }
 
     /** Outlives the listener service, so an unbind cannot cancel a notification that is being queued. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
